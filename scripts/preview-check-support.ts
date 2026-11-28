@@ -12,7 +12,7 @@ export const PREVIEW_ARTIFACTS_DIRECTORY = path.resolve(import.meta.dir, '..', '
  */
 export const PRODUCTION_CSP = [
   "default-src 'none'",
-  "script-src 'self' https://*.googletagmanager.com",
+  "script-src 'self' https://www.googletagmanager.com",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' https://*.google-analytics.com https://*.googletagmanager.com",
   "font-src 'self'",

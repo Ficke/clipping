@@ -4,11 +4,12 @@ locals {
     ManagedBy = "terraform"
   }
 
-  # Shared by both response-headers policies below, which differ only in
-  # referrer policy. One string, so the two cannot drift apart.
+  # Shared by every response-headers policy below. One string, so they cannot
+  # drift apart. gtag.js loads only from www.googletagmanager.com; GA4 beacons
+  # go to regional hosts, which is why connect-src and img-src keep wildcards.
   content_security_policy = join("; ", [
     "default-src 'none'",
-    "script-src 'self' https://*.googletagmanager.com",
+    "script-src 'self' https://www.googletagmanager.com",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' https://*.google-analytics.com https://*.googletagmanager.com",
     "font-src 'self'",
@@ -20,6 +21,41 @@ locals {
   ])
 
   permissions_policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+
+  # Every behavior gets one of these. They share all controls and differ only
+  # where a path needs something else: the purchase page hides its Checkout
+  # Session ID from referrers, and media refuses cross-site embedding.
+  response_headers_policies = {
+    site = {
+      name     = "${var.name}-security-headers"
+      referrer = "strict-origin-when-cross-origin"
+      corp     = null
+    }
+    purchase = {
+      name     = "${var.name}-purchase-security-headers"
+      referrer = "no-referrer"
+      corp     = null
+    }
+    media = {
+      name     = "${var.name}-media-security-headers"
+      referrer = "strict-origin-when-cross-origin"
+      corp     = "same-site"
+    }
+  }
+
+  # Origin implementation details that no browser needs. CloudFront cannot
+  # remove by prefix, so the x-amzn-* family API Gateway emits is listed.
+  removed_response_headers = [
+    "x-amz-apigw-id",
+    "x-amz-server-side-encryption",
+    "x-amz-version-id",
+    "x-amzn-errortype",
+    "x-amzn-remapped-connection",
+    "x-amzn-remapped-content-length",
+    "x-amzn-remapped-date",
+    "x-amzn-requestid",
+    "x-amzn-trace-id",
+  ]
 }
 
 # ---------- S3 (private; CloudFront-only access) ----------
@@ -71,6 +107,21 @@ data "aws_iam_policy_document" "site_bucket" {
       test     = "StringEquals"
       variable = "AWS:SourceArn"
       values   = [aws_cloudfront_distribution.site.arn]
+    }
+  }
+
+  # The commerce catalog is read by the Buyer Lambda with IAM. The rewrite
+  # function also 404s its path, but string matching can be sidestepped by URL
+  # encoding; this deny holds whatever path reaches S3.
+  statement {
+    sid       = "DenyCloudFrontPrivateCatalog"
+    effect    = "Deny"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.site.arn}/downloads-catalog.json"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
     }
   }
 
@@ -168,13 +219,26 @@ resource "aws_cloudfront_function" "rewrite" {
   EOT
 }
 
+moved {
+  from = aws_cloudfront_response_headers_policy.security
+  to   = aws_cloudfront_response_headers_policy.security["site"]
+}
+
+moved {
+  from = aws_cloudfront_response_headers_policy.purchase_security
+  to   = aws_cloudfront_response_headers_policy.security["purchase"]
+}
+
 resource "aws_cloudfront_response_headers_policy" "security" {
-  name = "${var.name}-security-headers"
+  for_each = local.response_headers_policies
+
+  name = each.value.name
 
   security_headers_config {
     strict_transport_security {
       access_control_max_age_sec = 31536000
       include_subdomains         = true
+      preload                    = true
       override                   = true
     }
 
@@ -188,7 +252,7 @@ resource "aws_cloudfront_response_headers_policy" "security" {
     }
 
     referrer_policy {
-      referrer_policy = "strict-origin-when-cross-origin"
+      referrer_policy = each.value.referrer
       override        = true
     }
 
@@ -203,49 +267,82 @@ resource "aws_cloudfront_response_headers_policy" "security" {
       header   = "Permissions-Policy"
       value    = local.permissions_policy
       override = true
+    }
+
+    # Checkout is a top-level navigation, not a popup, so isolating the
+    # browsing context costs the purchase flow nothing.
+    items {
+      header   = "Cross-Origin-Opener-Policy"
+      value    = "same-origin"
+      override = true
+    }
+
+    dynamic "items" {
+      for_each = each.value.corp == null ? [] : [each.value.corp]
+      content {
+        header   = "Cross-Origin-Resource-Policy"
+        value    = items.value
+        override = true
+      }
+    }
+  }
+
+  remove_headers_config {
+    dynamic "items" {
+      for_each = local.removed_response_headers
+      content {
+        header = items.value
+      }
     }
   }
 }
 
-# Purchase responses carry the same controls as the rest of the static site,
-# but suppress the Checkout Session bearer capability from outgoing referrers.
-resource "aws_cloudfront_response_headers_policy" "purchase_security" {
-  name = "${var.name}-purchase-security-headers"
+# Answers every method and path the commerce API does not route at the edge,
+# with a clean 404 or 405, so no request reaches API Gateway for a resource or
+# method it lacks. API Gateway would otherwise render its MissingAuthentication
+# gateway response, which fails binary conversion and surfaces as a 500. HEAD is
+# refused on GET routes because API Gateway has no HEAD methods either.
+resource "aws_cloudfront_function" "api_guard" {
+  name    = "${var.name}-api-guard"
+  runtime = "cloudfront-js-2.0"
+  publish = true
+  code    = <<-EOT
+    var ROUTES = {
+      '/api/checkout': 'POST',
+      '/api/fulfill': 'GET',
+      '/api/download': 'GET',
+      '/api/stripe-webhook': 'POST'
+    };
 
-  security_headers_config {
-    strict_transport_security {
-      access_control_max_age_sec = 31536000
-      include_subdomains         = true
-      override                   = true
+    function reply(statusCode, statusDescription, message, allow) {
+      var headers = {
+        'content-type': { value: 'application/json' },
+        'cache-control': { value: 'no-store, private' }
+      };
+      if (allow) headers.allow = { value: allow };
+      return {
+        statusCode: statusCode,
+        statusDescription: statusDescription,
+        headers: headers,
+        body: { encoding: 'text', data: JSON.stringify({ error: message }) }
+      };
     }
 
-    content_type_options {
-      override = true
+    function handler(event) {
+      var request = event.request;
+      var uri = request.uri.length > 1 && request.uri.endsWith('/')
+        ? request.uri.slice(0, -1)
+        : request.uri;
+      if (!Object.prototype.hasOwnProperty.call(ROUTES, uri)) {
+        return reply(404, 'Not Found', 'Not found.');
+      }
+      var allowed = ROUTES[uri];
+      if (request.method !== allowed) {
+        return reply(405, 'Method Not Allowed', 'Method not allowed.', allowed);
+      }
+      return request;
     }
-
-    frame_options {
-      frame_option = "DENY"
-      override     = true
-    }
-
-    referrer_policy {
-      referrer_policy = "no-referrer"
-      override        = true
-    }
-
-    content_security_policy {
-      content_security_policy = local.content_security_policy
-      override                = true
-    }
-  }
-
-  custom_headers_config {
-    items {
-      header   = "Permissions-Policy"
-      value    = local.permissions_policy
-      override = true
-    }
-  }
+  EOT
 }
 
 resource "aws_cloudfront_distribution" "site" {
@@ -256,6 +353,7 @@ resource "aws_cloudfront_distribution" "site" {
   default_root_object = "index.html"
   price_class         = "PriceClass_100"
   aliases             = keys(local.served_hosts)
+  web_acl_id          = aws_wafv2_web_acl.site.arn
   tags                = local.tags
 
   origin {
@@ -291,22 +389,25 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # Checkout, webhook, fulfillment, and download responses. No caching, all
-  # viewer methods and headers forwarded, and no viewer-request function: the
-  # pretty-URL rewrite would turn /api/checkout into /api/checkout/index.html.
+  # Checkout, webhook, fulfillment, and download responses. No caching, and all
+  # viewer headers forwarded. The pretty-URL rewrite must not run here (it would
+  # turn /api/checkout into /api/checkout/index.html); the API guard answers
+  # unrouted methods and paths instead.
   ordered_cache_behavior {
-    path_pattern             = "api/*"
-    target_origin_id         = "commerce"
-    viewer_protocol_policy   = "redirect-to-https"
-    allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
-    cached_methods           = ["GET", "HEAD"]
-    compress                 = true
-    cache_policy_id          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # AWS-managed CachingDisabled policy.
-    origin_request_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AWS-managed AllViewerExceptHostHeader policy.
+    path_pattern               = "api/*"
+    target_origin_id           = "commerce"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods             = ["GET", "HEAD"]
+    compress                   = true
+    cache_policy_id            = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # AWS-managed CachingDisabled policy.
+    origin_request_policy_id   = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AWS-managed AllViewerExceptHostHeader policy.
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.security["site"].id
 
-    # Deliberately no response_headers_policy: the site's CSP and frame rules
-    # describe HTML, and attaching them here would put a CSP on JSON and on
-    # 302s to S3 that no browser needs to evaluate.
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.api_guard.arn
+    }
   }
 
   ordered_cache_behavior {
@@ -317,7 +418,7 @@ resource "aws_cloudfront_distribution" "site" {
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6" # managed CachingOptimized
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.purchase_security.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.security["purchase"].id
 
     function_association {
       event_type   = "viewer-request"
@@ -333,7 +434,7 @@ resource "aws_cloudfront_distribution" "site" {
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6" # managed CachingOptimized
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.security["media"].id
   }
 
   default_cache_behavior {
@@ -343,7 +444,7 @@ resource "aws_cloudfront_distribution" "site" {
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6" # managed CachingOptimized
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.security["site"].id
 
     function_association {
       event_type   = "viewer-request"

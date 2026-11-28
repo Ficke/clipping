@@ -558,10 +558,14 @@ resource "aws_api_gateway_gateway_response" "commerce_rest" {
 
   rest_api_id   = aws_api_gateway_rest_api.commerce_rest.id
   response_type = each.value
-  # API Gateway restores this service-default template when it is omitted.
-  # Model it explicitly so refreshes do not produce a perpetual removal plan.
+  # binary_media_types lists application/json so webhook bytes reach the
+  # Lambda untouched, but that also makes API Gateway try to binary-convert a
+  # gateway response rendered as application/json, which fails and becomes a
+  # 500 (seen on GET /api/checkout). A JSON body under a media type that is not
+  # binary renders as text. Messages are API Gateway's fixed strings
+  # ("Too Many Requests", "Forbidden"), never request data.
   response_templates = {
-    "application/json" = "{\"message\":$context.error.messageString}"
+    "application/problem+json" = "{\"error\":$context.error.messageString}"
   }
   response_parameters = {
     "gatewayresponse.header.Cache-Control" = "'no-store, private'"
@@ -601,6 +605,7 @@ resource "aws_api_gateway_deployment" "commerce_rest" {
         for key, response in aws_api_gateway_gateway_response.commerce_rest : key => {
           response_type       = response.response_type
           response_parameters = response.response_parameters
+          response_templates  = response.response_templates
         }
       }
       binary_media_types = aws_api_gateway_rest_api.commerce_rest.binary_media_types
@@ -654,6 +659,19 @@ resource "aws_api_gateway_method_settings" "commerce_rest" {
   settings {
     throttling_rate_limit  = each.value.rate
     throttling_burst_limit = each.value.burst
+  }
+}
+
+# Stage-wide default for anything without its own entry above, so no method
+# ever falls back to the account-wide 10,000 requests per second.
+resource "aws_api_gateway_method_settings" "commerce_rest_default" {
+  rest_api_id = aws_api_gateway_rest_api.commerce_rest.id
+  stage_name  = aws_api_gateway_stage.commerce_rest.stage_name
+  method_path = "*/*"
+
+  settings {
+    throttling_rate_limit  = 5
+    throttling_burst_limit = 10
   }
 }
 

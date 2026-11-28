@@ -26,6 +26,15 @@ resource "aws_s3_bucket_lifecycle_configuration" "builds" {
       days = 7
     }
   }
+
+  rule {
+    id     = "expire-noncurrent"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+  }
 }
 
 resource "aws_cloudwatch_log_group" "site_build" {
