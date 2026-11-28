@@ -33,8 +33,20 @@ data "aws_iam_policy_document" "tls_only" {
   }
 }
 
+# The originals bucket's policy adds explicit denies (bucket-hardening.tf) on
+# top of this statement, so it is attached there.
+moved {
+  from = aws_s3_bucket_policy.tls_only["originals"]
+  to   = aws_s3_bucket_policy.originals
+}
+
+resource "aws_s3_bucket_policy" "originals" {
+  bucket = aws_s3_bucket.originals.id
+  policy = data.aws_iam_policy_document.originals_bucket.json
+}
+
 resource "aws_s3_bucket_policy" "tls_only" {
-  for_each = local.tls_only_buckets
+  for_each = { for key, bucket in local.tls_only_buckets : key => bucket if key != "originals" }
 
   bucket = each.value.id
   policy = data.aws_iam_policy_document.tls_only[each.key].json

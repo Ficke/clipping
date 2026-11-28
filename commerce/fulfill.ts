@@ -79,9 +79,18 @@ export function fulfillmentForOrder(
   };
 }
 
+/**
+ * The Checkout Session ID in the return URL is a bearer capability: anyone who
+ * learns it (browser history, a shared screenshot) can mint a download token.
+ * Bound its use to shortly after payment, not merely to the Session's 24-hour
+ * lifetime. After that, a buyer replies to their receipt for a reissued link.
+ */
 function assertFreshReturn(order: Order, now: number): void {
+  const seconds = now / 1000;
   if (!order.checkoutExpiresAt
-    || now / 1000 > order.checkoutExpiresAt + CHECKOUT_RETURN_GRACE_SECONDS) {
+    || seconds > order.checkoutExpiresAt + CHECKOUT_RETURN_GRACE_SECONDS
+    || !order.entitledAt
+    || seconds > order.entitledAt + CHECKOUT_RETURN_GRACE_SECONDS) {
     throw new CheckoutReturnExpired('Checkout return is outside its renewal window');
   }
 }

@@ -55,13 +55,29 @@ operator must review the Stripe record and run the restoration command.
 
 ## Download links
 
-An entitled order gets a signed download token that lasts seven days. When the
-buyer uses it, the Buyer Lambda confirms that the photo master still exists and
-returns an S3 URL that lasts 15 minutes.
+An entitled order gets a signed download token that lasts seven days. Each time
+the buyer uses it, the Buyer Lambda re-reads the order and serves the file only
+while that order is still `entitled` for the same photograph. It then confirms
+that the photo master still exists and returns an S3 URL, bound to that one
+object, that lasts 5 minutes.
 
-Token redemption does not read the order, catalog, or Stripe. As a result, a
-refund or dispute prevents new links from being issued but cannot cancel a token
-that was already sent to the buyer. It expires on its original schedule.
+Because redemption reads the order, a refund or dispute recorded by the webhook
+voids tokens that were already sent, not just future ones.
+
+The Checkout Session ID in the return URL works like a password for minting a
+token. `/api/fulfill` accepts it only within an hour of payment (and of the
+Session's own expiry). After that, a buyer replies to their receipt and an
+operator reissues the link.
+
+## Edge protections
+
+CloudFront answers any method or path the API does not route with a 404 or
+405 before the request reaches API Gateway. A WAF on the distribution limits
+each client IP per 5 minutes to 20 checkout attempts, 300 API requests, and
+3000 requests overall, and blocks Amazon's IP reputation list. API Gateway
+throttles each method, with a stage-wide default for the rest, and each
+Lambda has reserved concurrency. Together these cap what any one client, and
+all clients together, can cost.
 
 ## Access to production data
 

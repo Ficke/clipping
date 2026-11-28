@@ -10,7 +10,7 @@ const ORDER_ID = `ord_${'1'.repeat(32)}`;
 const SESSION_ID = 'cs_test_1';
 const KEY = 'k'.repeat(64);
 
-function order(): Order {
+function order(overrides: Partial<Order> = {}): Order {
   return {
     ...createPendingOrder({
       livemode: false,
@@ -22,15 +22,19 @@ function order(): Order {
     }, Math.floor(NOW / 1000) - 100, ORDER_ID),
     stripeSessionId: SESSION_ID,
     checkoutExpiresAt: Math.floor(NOW / 1000) + 100,
+    ...overrides,
   };
 }
 
-function harness(paymentStatus: Stripe.Checkout.Session['payment_status'] = 'paid') {
-  let current = order();
+function harness(
+  paymentStatus: Stripe.Checkout.Session['payment_status'] = 'paid',
+  initial: Order = order(),
+) {
+  let current = initial;
   const orders = {
     get: async () => current,
     entitle: async (_id: string, audit: EntitlementAudit) => {
-      current = { ...current, ...audit, state: 'entitled', entitledAt: 2, updatedAt: 2 };
+      current = { ...current, ...audit, state: 'entitled', entitledAt: Math.floor(NOW / 1000), updatedAt: Math.floor(NOW / 1000) };
       return current;
     },
   } as unknown as OrderRepository;
@@ -107,5 +111,24 @@ describe('durable fulfillment', () => {
       downloadTokenKey: KEY,
       now: late,
     })).resolves.toMatchObject({ status: 'paid' });
+  });
+
+  /* A Session ID that leaks after purchase must not keep minting tokens for the
+     rest of the Checkout Session's lifetime. */
+  test('refuses a browser return long after the order was paid', async () => {
+    const paidAt = Math.floor(NOW / 1000) - 2 * 60 * 60;
+    const h = harness('paid', order({
+      state: 'entitled',
+      entitledAt: paidAt,
+      checkoutExpiresAt: Math.floor(NOW / 1000) + 20 * 60 * 60,
+    }));
+    await expect(fulfillCheckout(SESSION_ID, {
+      stripe: h.stripe,
+      orders: h.orders,
+      siteUrl: 'https://example.test',
+      downloadTokenKey: KEY,
+      now: NOW,
+      requireFreshReturn: true,
+    })).rejects.toBeInstanceOf(CheckoutReturnExpired);
   });
 });

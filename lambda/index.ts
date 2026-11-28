@@ -28,6 +28,10 @@ import { STRIPE_API_VERSION } from './integration';
 import { errorCategory, hashIdentifier, logOutcome } from './logging';
 import { DynamoOrderRepository, OrderNotFound, type OrderRepository } from './order-repository';
 import { InvalidToken } from '../commerce/tokens';
+import { isCheckoutSessionId, isPhotoId } from '../shared/ids';
+
+/** A real token is ~200 bytes; anything far larger is not worth verifying. */
+const MAX_TOKEN_LENGTH = 1024;
 
 export interface BuyerRuntime {
   env: Env;
@@ -88,6 +92,8 @@ export async function handleBuyer(
       if (verb !== 'POST') return methodNotAllowed('POST');
       const photoId = checkoutPhotoId(event);
       if (!photoId) return problem(400, 'Checkout form is invalid.');
+      // A malformed ID can never be in the catalog: answer without a secret load.
+      if (!isPhotoId(photoId)) throw new NotForSale('Malformed photo ID');
       const secrets = await deps.loadSecrets();
       const catalog = await loadCatalog(deps.env.siteBucket, deps.s3);
       const { session } = await createCheckoutSession(photoId, {
@@ -110,6 +116,10 @@ export async function handleBuyer(
       if (verb !== 'GET') return methodNotAllowed('GET');
       const sessionId = query(event).get('session_id');
       if (!sessionId) return problem(400, 'Missing session_id.');
+      // Never relay arbitrary strings to the Stripe API.
+      if (!isCheckoutSessionId(sessionId) || sessionId.length > 255) {
+        return problem(404, 'That order could not be found.');
+      }
       const secrets = await deps.loadSecrets();
       const fulfillment = await fulfillCheckout(sessionId, {
         stripe: deps.stripeFor(secrets),
@@ -137,9 +147,11 @@ export async function handleBuyer(
       if (verb !== 'GET') return methodNotAllowed('GET');
       const token = query(event).get('t');
       if (!token) return problem(400, 'Missing token.');
+      if (token.length > MAX_TOKEN_LENGTH) throw new InvalidToken('Oversized download token');
       const secrets = await deps.loadSecrets();
       const url = await resolveDownload(token, {
         s3: deps.s3,
+        orders: deps.orders,
         originalsBucket: deps.env.originalsBucket,
         downloadTokenKey: secrets.downloadTokenKey,
       });

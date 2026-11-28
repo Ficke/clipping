@@ -1,0 +1,193 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+/**
+ * Security properties of the Terraform configuration that a refactor could
+ * silently drop. `terraform validate` checks shape, not intent.
+ */
+
+const infra = path.resolve(import.meta.dir, '..', 'infra');
+const read = (file: string) => readFileSync(path.join(infra, file), 'utf8');
+const main = read('main.tf');
+const commerce = read('commerce.tf');
+const domain = read('domain.tf');
+const waf = read('waf.tf');
+const hardening = read('bucket-hardening.tf');
+
+/** Body of the first `{ ... }` block that starts at `marker`, braces balanced. */
+function block(source: string, marker: string, from = 0): string {
+  const start = source.indexOf(marker, from);
+  if (start < 0) throw new Error(`missing ${marker}`);
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+  }
+  throw new Error(`unbalanced ${marker}`);
+}
+
+function blocks(source: string, marker: string): string[] {
+  const found: string[] = [];
+  for (let at = source.indexOf(marker); at >= 0; at = source.indexOf(marker, at + 1)) {
+    found.push(block(source, marker, at));
+  }
+  return found;
+}
+
+interface EdgeRequest { method: string; uri: string }
+interface EdgeResponse {
+  statusCode: number;
+  headers: Record<string, { value: string }>;
+  body: { encoding: string; data: string };
+}
+
+/** Load the CloudFront Function source exactly as Terraform will publish it. */
+function apiGuard(): (event: { request: EdgeRequest }) => EdgeRequest | EdgeResponse {
+  const resource = block(main, 'resource "aws_cloudfront_function" "api_guard"');
+  const code = resource.match(/<<-EOT\n([\s\S]*?)\n\s*EOT/)?.[1];
+  if (!code) throw new Error('api_guard has no heredoc code');
+  return new Function(`${code}\nreturn handler;`)();
+}
+
+describe('edge API guard', () => {
+  const handler = apiGuard();
+  const routes: Record<string, string> = {
+    '/api/checkout': 'POST',
+    '/api/fulfill': 'GET',
+    '/api/download': 'GET',
+    '/api/stripe-webhook': 'POST',
+  };
+
+  test('forwards exactly the routed method on each route', () => {
+    for (const [uri, method] of Object.entries(routes)) {
+      const request = { method, uri };
+      expect(handler({ request })).toBe(request);
+      expect(handler({ request: { method, uri: `${uri}/` } })).toMatchObject({ uri: `${uri}/` });
+    }
+  });
+
+  test('answers every other method with 405 and an Allow header', () => {
+    for (const [uri, allowed] of Object.entries(routes)) {
+      for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+        if (method === allowed) continue;
+        const response = handler({ request: { method, uri } }) as EdgeResponse;
+        expect(response.statusCode).toBe(405);
+        expect(response.headers.allow?.value).toBe(allowed);
+        expect(response.headers['cache-control']?.value).toBe('no-store, private');
+        expect(JSON.parse(response.body.data)).toEqual({ error: 'Method not allowed.' });
+      }
+    }
+  });
+
+  test('answers unrouted paths with a minimal 404', () => {
+    for (const uri of ['/api/', '/api', '/api/nope', '/api/checkout/extra', '/api/constructor', '/api/__proto__']) {
+      const response = handler({ request: { method: 'GET', uri } }) as EdgeResponse;
+      expect(response.statusCode).toBe(404);
+      expect(JSON.parse(response.body.data)).toEqual({ error: 'Not found.' });
+    }
+  });
+
+  test('runs on the api/* behavior', () => {
+    const api = block(main, 'path_pattern               = "api/*"');
+    expect(api).toContain('aws_cloudfront_function.api_guard.arn');
+  });
+});
+
+describe('response headers', () => {
+  test('every cache behavior has a response headers policy', () => {
+    const behaviors = [
+      ...blocks(main, 'ordered_cache_behavior {'),
+      block(main, 'default_cache_behavior {'),
+    ];
+    expect(behaviors.length).toBe(4);
+    for (const behavior of behaviors) expect(behavior).toContain('response_headers_policy_id');
+  });
+
+  test('the API and media behaviors use the intended policies', () => {
+    expect(block(main, 'path_pattern               = "api/*"'))
+      .toContain('aws_cloudfront_response_headers_policy.security["site"].id');
+    expect(block(main, 'path_pattern               = "media/*"'))
+      .toContain('aws_cloudfront_response_headers_policy.security["media"].id');
+  });
+
+  test('HSTS is preloadable, COOP is site-wide, CORP covers media', () => {
+    const policy = block(main, 'resource "aws_cloudfront_response_headers_policy" "security"');
+    expect(policy).toMatch(/preload\s+= true/);
+    expect(policy).toMatch(/include_subdomains\s+= true/);
+    expect(policy).toMatch(/access_control_max_age_sec = 31536000/);
+    expect(policy).toContain('"Cross-Origin-Opener-Policy"');
+    expect(policy).toContain('value    = "same-origin"');
+    expect(block(main, 'media = {')).toContain('corp     = "same-site"');
+  });
+
+  test('strips API Gateway and S3 implementation headers', () => {
+    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id', 'x-amzn-requestid', 'x-amzn-errortype']) {
+      expect(main).toContain(`"${header}"`);
+    }
+    expect(main).toContain('remove_headers_config');
+  });
+
+  test('the CSP pins script-src and keeps the GA beacon wildcards', () => {
+    expect(main).toContain(`"script-src 'self' https://www.googletagmanager.com"`);
+    expect(main).not.toContain(`script-src 'self' https://*.`);
+    expect(main).toContain('connect-src \'self\' https://*.google-analytics.com');
+    expect(main).toContain(`"form-action 'self' https://checkout.stripe.com"`);
+  });
+});
+
+describe('edge and API abuse limits', () => {
+  test('the distribution has a WAF with per-IP limits on checkout and /api/*', () => {
+    expect(main).toContain('web_acl_id          = aws_wafv2_web_acl.site.arn');
+    expect(waf).toContain('scope       = "CLOUDFRONT"');
+    expect(waf).toContain('search_string         = "/api/checkout"');
+    expect(waf).toContain('search_string         = "/api/"');
+    expect(waf.match(/aggregate_key_type\s+= "IP"/g)?.length).toBe(3);
+  });
+
+  test('every stage method is throttled, including a stage-wide default', () => {
+    expect(commerce).toContain('method_path = "*/*"');
+    for (const route of ['checkout_post', 'fulfill_get', 'download_get', 'webhook_post']) {
+      expect(block(commerce, `${route} = {`)).toMatch(/rate\s+= \d+[\s\S]*burst\s+= \d+/);
+    }
+  });
+
+  test('gateway responses render outside the binary media types', () => {
+    const response = block(commerce, 'resource "aws_api_gateway_gateway_response" "commerce_rest"');
+    const binary = block(commerce, 'binary_media_types = [');
+    expect(response).toContain('"application/problem+json"');
+    expect(binary).not.toContain('application/problem+json');
+  });
+
+  test('every Lambda has reserved concurrency', () => {
+    for (const fn of blocks(commerce, 'resource "aws_lambda_function"')) {
+      expect(fn).toContain('reserved_concurrent_executions');
+    }
+  });
+});
+
+describe('storage', () => {
+  test('the originals bucket is never a CloudFront origin and denies CloudFront', () => {
+    for (const origin of blocks(main, '  origin {')) expect(origin).not.toContain('originals');
+    expect(hardening).toContain('sid       = "DenyCloudFront"');
+    expect(hardening).toContain('aws:PrincipalAccount');
+  });
+
+  test('CloudFront cannot read the private catalog from S3', () => {
+    const at = main.indexOf('sid       = "DenyCloudFrontPrivateCatalog"');
+    const statement = main.slice(at, main.indexOf('principals', at));
+    expect(at).toBeGreaterThan(0);
+    expect(statement).toContain('effect    = "Deny"');
+    expect(statement).toContain('downloads-catalog.json');
+  });
+});
+
+describe('domain policy records', () => {
+  test('null SPF, strict DMARC, null MX, and Amazon-only CAA', () => {
+    expect(domain).toContain('records = ["v=spf1 -all"]');
+    expect(domain).toContain('"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s"');
+    expect(domain).toContain('records = ["0 ."]');
+    expect(domain).toContain('"0 issue \\"amazon.com\\""');
+    expect(domain).not.toContain('letsencrypt');
+  });
+});

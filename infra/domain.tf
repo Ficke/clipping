@@ -98,3 +98,39 @@ resource "aws_route53_record" "site" {
     evaluate_target_health = false
   }
 }
+
+# ---------- Email and certificate-issuance policy ----------
+
+# The domain sends no mail. A null SPF, a reject-everything DMARC policy, and a
+# null MX (RFC 7505) tell receivers to refuse anything claiming to be from it.
+# The adamficke.dev zone here is not authoritative (that domain is delegated
+# elsewhere), so these records cover the canonical domain only.
+locals {
+  domain_policy_records = {
+    "spf-apex" = { name = var.domain_name, type = "TXT", records = ["v=spf1 -all"] }
+    "spf-www"  = { name = "www.${var.domain_name}", type = "TXT", records = ["v=spf1 -all"] }
+    "dmarc" = {
+      name    = "_dmarc.${var.domain_name}"
+      type    = "TXT"
+      records = ["v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s"]
+    }
+    "null-mx" = { name = var.domain_name, type = "MX", records = ["0 ."] }
+    # Only Amazon (ACM) may issue, and never a wildcard. Nothing in this stack
+    # uses another CA.
+    "caa" = {
+      name    = var.domain_name
+      type    = "CAA"
+      records = ["0 issue \"amazon.com\"", "0 issuewild \";\""]
+    }
+  }
+}
+
+resource "aws_route53_record" "domain_policy" {
+  for_each = local.domain_policy_records
+
+  zone_id = aws_route53_zone.site[var.domain_name].zone_id
+  name    = each.value.name
+  type    = each.value.type
+  ttl     = 3600
+  records = each.value.records
+}
