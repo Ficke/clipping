@@ -166,4 +166,67 @@ describe('Buyer API', () => {
       expect(h.sequence).toEqual([]);
     }
   });
+
+  /* Every unsupported method on every route is a clean 405 naming the one allowed. */
+  test('answers unsupported methods with 405 and an Allow header on every route', async () => {
+    const routes = [
+      ['/api/checkout', 'POST'],
+      ['/api/fulfill', 'GET'],
+      ['/api/download', 'GET'],
+    ] as const;
+    for (const [rawPath, allowed] of routes) {
+      for (const verb of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']) {
+        if (verb === allowed) continue;
+        const h = runtime();
+        const response = await handleBuyer(
+          event({ rawPath, requestContext: { http: { method: verb } } }),
+          h.deps,
+        );
+        expect(response.statusCode).toBe(405);
+        expect(response.headers?.allow).toBe(allowed);
+        expect(JSON.parse(response.body!)).toEqual({ error: 'Method not allowed.' });
+        expect(h.secretLoads()).toBe(0);
+      }
+    }
+  });
+
+  test('answers unknown API paths with a minimal 404', async () => {
+    const h = runtime();
+    const response = await handleBuyer(event({ rawPath: '/api/nope' }), h.deps);
+    expect(response.statusCode).toBe(404);
+    expect(JSON.parse(response.body!)).toEqual({ error: 'Not found.' });
+    expect(h.secretLoads()).toBe(0);
+  });
+
+  test('answers an unknown or malformed photo ID with 404 before secrets or Stripe', async () => {
+    forgetCatalog();
+    for (const id of ['photo_zzzz', '../../etc/passwd', 'photo_ffffffffffffffffffffffff']) {
+      const h = runtime();
+      const response = await handleBuyer(event({ body: `photo_id=${encodeURIComponent(id)}` }), h.deps);
+      expect(response.statusCode).toBe(404);
+      expect(JSON.parse(response.body!)).toEqual({ error: 'That photograph is not for sale.' });
+      expect(h.sequence).toEqual([]);
+    }
+  });
+
+  test('rejects malformed session IDs and tokens without contacting Stripe', async () => {
+    const cases = [
+      { rawPath: '/api/fulfill', rawQueryString: 'session_id=not-a-session', status: 404 },
+      { rawPath: '/api/fulfill', rawQueryString: `session_id=cs_live_${'a'.repeat(300)}`, status: 404 },
+      { rawPath: '/api/fulfill', rawQueryString: '', status: 400 },
+      { rawPath: '/api/download', rawQueryString: `t=${'a'.repeat(2_000)}`, status: 410 },
+      { rawPath: '/api/download', rawQueryString: '', status: 400 },
+    ];
+    for (const { status, ...overrides } of cases) {
+      const h = runtime();
+      const response = await handleBuyer(event({
+        ...overrides,
+        requestContext: { requestId: 'r', http: { method: 'GET' } },
+        body: undefined,
+      }), h.deps);
+      expect(response.statusCode).toBe(status);
+      expect(h.secretLoads()).toBe(0);
+      expect(Object.keys(JSON.parse(response.body!))).toEqual(['error']);
+    }
+  });
 });
