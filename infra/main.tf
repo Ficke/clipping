@@ -160,7 +160,7 @@ resource "aws_cloudfront_origin_access_control" "site" {
 
 # Rewrites pretty URLs to the S3 object Astro actually emits
 # (/about/ -> /about/index.html) and 301s every other served host
-# (www., the old .dev domain, the cloudfront.net name) to the canonical apex.
+# (www., any redirect_domains, the cloudfront.net name) to the canonical apex.
 resource "aws_cloudfront_function" "rewrite" {
   name    = "${var.name}-rewrite"
   runtime = "cloudfront-js-2.0"
