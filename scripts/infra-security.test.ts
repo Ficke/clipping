@@ -126,9 +126,10 @@ describe('response headers', () => {
   });
 
   test('strips API Gateway and S3 implementation headers', () => {
-    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id', 'x-amzn-requestid', 'x-amzn-errortype']) {
-      expect(main).toContain(`"${header}"`);
-    }
+    const list = main.slice(main.indexOf('removed_response_headers = ['), main.indexOf(']', main.indexOf('removed_response_headers = [')));
+    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id']) expect(list).toContain(`"${header}"`);
+    // CloudFront refuses to remove these; listing them fails the apply.
+    for (const header of ['x-amzn-requestid', 'x-amzn-errortype']) expect(list).not.toContain(`"${header}"`);
     expect(main).toContain('remove_headers_config');
   });
 

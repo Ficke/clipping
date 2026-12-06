@@ -45,15 +45,15 @@ locals {
 
   # Origin implementation details that no browser needs. CloudFront cannot
   # remove by prefix, so the x-amzn-* family API Gateway emits is listed.
+  # CloudFront rejects removing x-amzn-requestid and x-amzn-errortype (they
+  # are on its protected list), so those two still reach the browser.
   removed_response_headers = [
     "x-amz-apigw-id",
     "x-amz-server-side-encryption",
     "x-amz-version-id",
-    "x-amzn-errortype",
     "x-amzn-remapped-connection",
     "x-amzn-remapped-content-length",
     "x-amzn-remapped-date",
-    "x-amzn-requestid",
     "x-amzn-trace-id",
   ]
 }
