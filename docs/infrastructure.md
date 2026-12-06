@@ -101,9 +101,14 @@ managed; it does not delete them).
 
    ```sh
    bucket=adamficke-com-tfstate key=site/terraform.tfstate
-   aws s3 cp "s3://$bucket/$key" - | grep -c -E 'rk_(live|test)_|sk_(live|test)_|whsec_'
-   # expect 0
+   aws s3 cp "s3://$bucket/$key" - |
+     grep -o -E 'aws_ssm_parameter[.a-z_]*|rk_(live|test)_|sk_(live|test)_|whsec_' | sort | uniq -c
    ```
+
+   This prints only the matched prefixes, never a value. Any `rk_`, `sk_`, or
+   `whsec_` line means a secret is still in state: stop. `aws_ssm_parameter.…`
+   lines are harmless; they are dependency names recorded on resources that
+   the apply did not change.
 
 2. Delete the older versions:
 
