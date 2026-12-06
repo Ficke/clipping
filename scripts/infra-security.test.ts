@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -14,6 +14,10 @@ const commerce = read('commerce.tf');
 const domain = read('domain.tf');
 const waf = read('waf.tf');
 const hardening = read('bucket-hardening.tf');
+const allInfra = readdirSync(infra)
+  .filter((file) => file.endsWith('.tf'))
+  .map(read)
+  .join('\n');
 
 /** Body of the first `{ ... }` block that starts at `marker`, braces balanced. */
 function block(source: string, marker: string, from = 0): string {
@@ -189,5 +193,23 @@ describe('domain policy records', () => {
     expect(domain).toContain('records = ["0 ."]');
     expect(domain).toContain('"0 issue \\"amazon.com\\""');
     expect(domain).not.toContain('letsencrypt');
+  });
+});
+
+describe('secrets stay out of Terraform state', () => {
+  // The AWS provider stores a managed SSM parameter's decrypted value in state
+  // on every refresh. See docs/infrastructure.md#secrets.
+  test('no SSM parameter is a Terraform resource or data source', () => {
+    expect([...allInfra.matchAll(/^(resource|data) "aws_ssm_parameter"/gm)]).toEqual([]);
+  });
+
+  test('the former parameter resources are forgotten, not destroyed', () => {
+    const removed = blocks(commerce, 'removed {');
+    expect(removed.map((entry) => entry.match(/from = (\S+)/)?.[1])).toEqual([
+      'aws_ssm_parameter.commerce',
+      'aws_ssm_parameter.commerce_webhook',
+      'aws_ssm_parameter.commerce_test',
+    ]);
+    for (const entry of removed) expect(entry).toMatch(/destroy = false/);
   });
 });
