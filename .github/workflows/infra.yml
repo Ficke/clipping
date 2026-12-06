@@ -1,0 +1,163 @@
+name: Infrastructure
+
+# Applies infra/ (and the Lambda bundles it ships) after a merge to main.
+#
+#   plan   read-only role, runs automatically, prints the plan to its log
+#   apply  waits for approval on the `production` environment, re-plans,
+#          refuses to continue unless that plan matches the reviewed one,
+#          applies it, then requires a clean follow-up plan
+#
+# Plan files contain unredacted values, so they never leave the runner. The
+# printed plan is Terraform's human form, which redacts sensitive values.
+# The repository is public: anything printed here is public too.
+#
+# Setup and break-glass procedure: docs/infrastructure.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - 'lambda/**'
+      - 'commerce/**'
+      - 'shared/**'
+      - 'src/lib/downloads.ts'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/infra.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One Terraform run at a time; never cancel one mid-apply.
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: '1'
+  TF_INPUT: '0'
+
+jobs:
+  plan:
+    # Skips cleanly until the one-time bootstrap has created the roles.
+    if: github.ref == 'refs/heads/main' && vars.TERRAFORM_PLAN_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment: terraform-plan
+    permissions:
+      contents: read
+      id-token: write # Assume the read-only plan role.
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14 # Keep this in sync with buildspec-site.yml.
+
+      - name: Build commerce Lambdas
+        run: |
+          bun install --frozen-lockfile
+          bun run lambda:build
+
+      - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        with:
+          role-to-assume: ${{ vars.TERRAFORM_PLAN_ROLE_ARN }}
+          role-session-name: terraform-plan-${{ github.run_id }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.13.4
+          terraform_wrapper: false
+
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra init
+          set +e
+          terraform -chdir=infra plan -lock-timeout=5m -detailed-exitcode -out=tfplan
+          status=$?
+          set -e
+          case "$status" in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+          digest=$(terraform -chdir=infra show -no-color tfplan | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          rm -f infra/tfplan
+          {
+            echo "### Terraform plan"
+            if [ "$status" = 2 ]; then
+              echo "Changes pending. Review the **Plan** step log, then approve the \`apply\` job."
+            else
+              echo "No changes."
+            fi
+            echo
+            echo "Plan digest: \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.changes == 'true' && vars.TERRAFORM_APPLY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    # Required reviewer: the repository owner. Restricted to main.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # Assume the apply role.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+
+      - name: Build commerce Lambdas
+        run: |
+          bun install --frozen-lockfile
+          bun run lambda:build
+
+      - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        with:
+          role-to-assume: ${{ vars.TERRAFORM_APPLY_ROLE_ARN }}
+          role-session-name: terraform-apply-${{ github.run_id }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.13.4
+          terraform_wrapper: false
+
+      - name: Re-plan and confirm it matches the reviewed plan
+        env:
+          REVIEWED_DIGEST: ${{ needs.plan.outputs.digest }}
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra init
+          terraform -chdir=infra plan -lock-timeout=5m -out=tfplan
+          digest=$(terraform -chdir=infra show -no-color tfplan | sha256sum | cut -d' ' -f1)
+          if [ "$digest" != "$REVIEWED_DIGEST" ]; then
+            echo "::error::The plan changed after review (state, AWS, or code moved). Re-run the workflow and review the new plan."
+            exit 1
+          fi
+
+      - name: Apply
+        run: terraform -chdir=infra apply -lock-timeout=5m tfplan
+
+      - name: Confirm no drift remains
+        run: |
+          set -euo pipefail
+          rm -f infra/tfplan
+          terraform -chdir=infra plan -lock-timeout=5m -detailed-exitcode

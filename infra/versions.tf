@@ -1,5 +1,6 @@
 terraform {
-  required_version = ">= 1.5"
+  # 1.10: S3-native state locking (backend.tf). Also covers `removed` blocks.
+  required_version = ">= 1.10"
 
   required_providers {
     aws = {
