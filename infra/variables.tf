@@ -29,13 +29,13 @@ variable "domain_name" {
 variable "redirect_domains" {
   description = "Apex domains CloudFront also answers for, redirected to domain_name"
   type        = list(string)
-  default     = ["adamficke.dev"]
+  default     = []
 }
 
 variable "managed_domains" {
   description = "Domains with Route 53 hosted zones retained by this stack"
   type        = set(string)
-  default     = ["adamficke.com", "adamficke.dev"]
+  default     = ["adamficke.com"]
 }
 
 # Keep true after the domain's nameservers point at the Route 53 hosted zone.

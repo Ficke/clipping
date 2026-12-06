@@ -16,25 +16,6 @@ moved {
   to   = aws_route53_zone.site["adamficke.com"]
 }
 
-moved {
-  from = aws_route53_record.site["A"]
-  to   = aws_route53_record.site["adamficke.dev|A"]
-}
-
-moved {
-  from = aws_route53_record.site["AAAA"]
-  to   = aws_route53_record.site["adamficke.dev|AAAA"]
-}
-
-moved {
-  from = aws_route53_record.www["A"]
-  to   = aws_route53_record.site["www.adamficke.dev|A"]
-}
-
-moved {
-  from = aws_route53_record.www["AAAA"]
-  to   = aws_route53_record.site["www.adamficke.dev|AAAA"]
-}
 
 resource "aws_route53_zone" "site" {
   for_each = var.managed_domains
@@ -56,8 +37,8 @@ resource "aws_acm_certificate" "site" {
   }
 }
 
-# allow_overwrite lets the new certificate reuse the validation record names
-# the retired adamficke.dev certificate left behind.
+# allow_overwrite lets a replacement certificate reuse the validation record
+# names its predecessor left behind (ACM reuses them per domain and account).
 resource "aws_route53_record" "cert_validation" {
   for_each = var.enable_custom_domain ? {
     for dvo in aws_acm_certificate.site[0].domain_validation_options : dvo.domain_name => {
@@ -103,8 +84,7 @@ resource "aws_route53_record" "site" {
 
 # The domain sends no mail. A null SPF, a reject-everything DMARC policy, and a
 # null MX (RFC 7505) tell receivers to refuse anything claiming to be from it.
-# The adamficke.dev zone here is not authoritative (that domain is delegated
-# elsewhere), so these records cover the canonical domain only.
+# These records cover the canonical domain only.
 locals {
   domain_policy_records = {
     "spf-apex" = { name = var.domain_name, type = "TXT", records = ["v=spf1 -all"] }
