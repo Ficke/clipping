@@ -87,7 +87,8 @@ Webhook Lambda can read payment state and update orders, but it cannot create
 Checkout Sessions, sign tokens, or read the masters. The Authorizer Lambda can
 only write its own logs.
 
-Stripe credentials and signing keys live in encrypted SSM parameters. They are
-not stored in Terraform state or Lambda environment variables. Application logs
+Stripe credentials and signing keys live in encrypted SSM parameters that are
+created outside Terraform, so they are not in Terraform state or Lambda
+environment variables ([why](infrastructure.md#secrets)). Application logs
 exclude request bodies, secrets, customer data, download tokens, and temporary
 S3 URLs.

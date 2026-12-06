@@ -140,11 +140,15 @@ More detail is available in the subsystem guides:
 - [Photo publishing](docs/photo-architecture.md)
 - [Store design](docs/commerce.md)
 - [Store operations](docs/commerce-operations.md)
+- [Infrastructure changes](docs/infrastructure.md)
 
 When a change is merged to `main`, GitHub Actions packages that exact commit and
 sends it to CodeBuild. CodeBuild uses the `buildspec-site.yml` from the same
-commit, so the deployment steps always match the code being deployed. A local
-pre-push hook blocks direct pushes to `main`. Open a pull request instead.
+commit, so the deployment steps always match the code being deployed. Changes
+to `infra/` and the commerce Lambdas are not deployed by CI: apply them from a
+clean checkout of `main` as soon as they merge; see [Infrastructure
+changes](docs/infrastructure.md). A local pre-push hook blocks direct pushes to
+`main`. Open a pull request instead.
 
 ## License
 

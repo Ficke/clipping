@@ -42,46 +42,44 @@ locals {
 
 # ---------- Secrets ----------
 
-# These parameters are created with placeholders so live credentials never
-# pass through Terraform state. Populate them out of band after the first apply.
-resource "aws_ssm_parameter" "commerce" {
-  name        = "/${var.name}/commerce"
-  description = "Stripe restricted API key, Managed Payments Product ID, and download token key"
-  type        = "SecureString"
-  tier        = "Standard"
-  value       = "{}"
-  tags        = local.tags
+# The three SecureString parameters are created and written outside Terraform
+# (docs/infrastructure.md). Terraform only names them for IAM and the Lambdas.
+#
+# They used to be Terraform resources with placeholder values and
+# ignore_changes, which does not keep secrets out of state: the AWS provider
+# reads every SecureString back decrypted on each refresh and stores it. The
+# removed blocks below drop them from state without deleting them.
+locals {
+  commerce_parameters = {
+    commerce = "/${var.name}/commerce"
+    webhook  = "/${var.name}/commerce-webhook"
+    test     = "/${var.name}/commerce-test"
+  }
 
-  lifecycle {
-    ignore_changes = [value]
+  commerce_parameter_arns = {
+    for key, name in local.commerce_parameters :
+    key => "arn:aws:ssm:us-east-1:${data.aws_caller_identity.current.account_id}:parameter${name}"
   }
 }
 
-resource "aws_ssm_parameter" "commerce_webhook" {
-  name        = "/${var.name}/commerce-webhook"
-  description = "Stripe webhook signing secret and restricted read key"
-  type        = "SecureString"
-  tier        = "Standard"
-  value       = "{}"
-  tags        = local.tags
-
+removed {
+  from = aws_ssm_parameter.commerce
   lifecycle {
-    ignore_changes = [value]
+    destroy = false
   }
 }
 
-# Test-mode keys for local development. Neither deployed Lambda can read this
-# parameter.
-resource "aws_ssm_parameter" "commerce_test" {
-  name        = "/${var.name}/commerce-test"
-  description = "Stripe TEST key, sandbox Product ID, and token key for local development. Never read by the deployed Lambda."
-  type        = "SecureString"
-  tier        = "Standard"
-  value       = "{}"
-  tags        = local.tags
-
+removed {
+  from = aws_ssm_parameter.commerce_webhook
   lifecycle {
-    ignore_changes = [value]
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_ssm_parameter.commerce_test
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -165,7 +163,7 @@ data "aws_iam_policy_document" "commerce_buyer" {
   statement {
     sid       = "ReadBuyerSecret"
     actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.commerce.arn]
+    resources = [local.commerce_parameter_arns.commerce]
   }
 
   statement {
@@ -237,7 +235,7 @@ resource "aws_lambda_function" "commerce_buyer" {
 
   environment {
     variables = {
-      COMMERCE_SECRET_PARAM     = aws_ssm_parameter.commerce.name
+      COMMERCE_SECRET_PARAM     = local.commerce_parameters.commerce
       COMMERCE_TABLE            = aws_dynamodb_table.commerce_orders.name
       ORIGINALS_BUCKET          = aws_s3_bucket.originals.bucket
       SITE_BUCKET               = aws_s3_bucket.site.bucket
@@ -271,7 +269,7 @@ data "aws_iam_policy_document" "commerce_webhook" {
   statement {
     sid       = "ReadWebhookSecret"
     actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.commerce_webhook.arn]
+    resources = [local.commerce_parameter_arns.webhook]
   }
 
   statement {
@@ -324,7 +322,7 @@ resource "aws_lambda_function" "commerce_webhook" {
 
   environment {
     variables = {
-      COMMERCE_WEBHOOK_SECRET_PARAM = aws_ssm_parameter.commerce_webhook.name
+      COMMERCE_WEBHOOK_SECRET_PARAM = local.commerce_parameters.webhook
       COMMERCE_TABLE                = aws_dynamodb_table.commerce_orders.name
       ORIGIN_VERIFY_HEADER_NAME     = var.commerce_origin_verify_header_name
       ORIGIN_VERIFY_HEADER_VALUES   = join(",", local.commerce_origin_verify_accepted)
@@ -777,16 +775,16 @@ resource "aws_cloudwatch_metric_alarm" "commerce_lambda" {
 # ---------- Outputs ----------
 
 output "commerce_secret_param" {
-  value = aws_ssm_parameter.commerce.name
+  value = local.commerce_parameters.commerce
 }
 
 output "commerce_webhook_secret_param" {
-  value = aws_ssm_parameter.commerce_webhook.name
+  value = local.commerce_parameters.webhook
 }
 
 output "commerce_test_secret_param" {
   description = "Test-mode keys read by local commerce tooling"
-  value       = aws_ssm_parameter.commerce_test.name
+  value       = local.commerce_parameters.test
 }
 
 output "commerce_orders_table" {
