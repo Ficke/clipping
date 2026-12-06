@@ -126,10 +126,28 @@ describe('response headers', () => {
   });
 
   test('strips API Gateway and S3 implementation headers', () => {
-    const list = main.slice(main.indexOf('removed_response_headers = ['), main.indexOf(']', main.indexOf('removed_response_headers = [')));
-    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id']) expect(list).toContain(`"${header}"`);
-    // CloudFront refuses to remove these; listing them fails the apply.
-    for (const header of ['x-amzn-requestid', 'x-amzn-errortype']) expect(list).not.toContain(`"${header}"`);
+    const start = main.indexOf('removed_response_headers = [');
+    const listed = [...main.slice(start, main.indexOf(']', start)).matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id']) expect(listed).toContain(header);
+    // CloudFront rejects a policy that removes any of these ("Headers that you
+    // can't remove", CloudFront Developer Guide, understanding response headers
+    // policies). terraform validate cannot catch it; only the apply fails.
+    const protectedHeader = new RegExp(
+      '^(' +
+        [
+          'connection', 'content-encoding', 'content-length', 'expect', 'host', 'keep-alive',
+          'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'trailer',
+          'transfer-encoding', 'upgrade', 'via', 'warning', 'x-accel-buffering',
+          'x-accel-charset', 'x-accel-limit-rate', 'x-accel-redirect', 'x-amz-cf-.*',
+          'x-amzn-auth', 'x-amzn-cf-billing', 'x-amzn-cf-id', 'x-amzn-cf-xff',
+          'x-amzn-errortype', 'x-amzn-fle-profile', 'x-amzn-header-count',
+          'x-amzn-header-order', 'x-amzn-lambda-integration-tag', 'x-amzn-requestid',
+          'x-edge-.*', 'x-forwarded-proto', 'x-real-ip',
+        ].join('|') +
+        ')$',
+      'i',
+    );
+    expect(listed.filter((header) => protectedHeader.test(header))).toEqual([]);
     expect(main).toContain('remove_headers_config');
   });
 
