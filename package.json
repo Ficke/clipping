@@ -58,8 +58,12 @@
     "typescript": "6.0.3"
   },
   "overrides": {
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2",
     "js-yaml": "4.3.2",
     "nanoid": "3.3.18",
-    "postcss": "8.5.23"
+    "postcss": "8.5.23",
+    "semver": "7.8.6"
   }
 }
