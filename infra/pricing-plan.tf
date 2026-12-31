@@ -1,6 +1,6 @@
 # CloudFront flat-rate plan: $0 a month for the distribution, its web ACL, and
 # the hosted zone, with no overage charges. Destroying this resource cancels the
-# plan immediately and returns all three to pay-as-you-go, about $9.50 a month.
+# plan immediately and returns all three to pay-as-you-go, about $7.50 a month.
 #
 # Any tier other than FREE costs money. See docs/infrastructure.md#cloudfront-plan.
 

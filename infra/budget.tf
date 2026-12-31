@@ -1,4 +1,4 @@
-# Guardrail: email if the whole account trends past $25/month.
+# Guardrail: email if the whole account trends past $5/month.
 
 variable "alert_email" {
   description = "Where budget overspend and commerce alarms are sent"
@@ -9,7 +9,7 @@ variable "alert_email" {
 resource "aws_budgets_budget" "monthly" {
   name         = "${var.name}-monthly"
   budget_type  = "COST"
-  limit_amount = "25"
+  limit_amount = "5"
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
 
