@@ -207,12 +207,11 @@ describe('response headers', () => {
 });
 
 describe('edge and API abuse limits', () => {
-  test('the distribution has a WAF with per-IP limits on checkout and /api/*', () => {
+  test('the distribution has a WAF with IP reputation and a per-IP limit', () => {
     expect(main).toContain('web_acl_id          = aws_wafv2_web_acl.site.arn');
     expect(waf).toContain('scope       = "CLOUDFRONT"');
-    expect(waf).toContain('search_string         = "/api/checkout"');
-    expect(waf).toContain('search_string         = "/api/"');
-    expect(waf.match(/aggregate_key_type\s+= "IP"/g)?.length).toBe(3);
+    expect(waf).toContain('name        = "AWSManagedRulesAmazonIpReputationList"');
+    expect(waf).toMatch(/limit\s+= 1000\s+evaluation_window_sec = 300\s+aggregate_key_type\s+= "IP"/);
   });
 
   test('every stage method is throttled, including a stage-wide default', () => {
@@ -244,7 +243,7 @@ describe('Free CloudFront plan limits', () => {
   test('no custom CloudFront policies, access logs, or paid WAF features', () => {
     expect(allInfra).not.toMatch(/resource "aws_cloudfront_(response_headers|cache|origin_request)_policy"/);
     expect(allInfra).not.toContain('resource "aws_cloudwatch_log_delivery');
-    expect(waf).not.toMatch(/custom_response|single_header|regex_/);
+    expect(waf).not.toMatch(/custom_response|scope_down_statement|byte_match_statement|single_header|regex_/);
   });
 
   test('the subscription is the Free tier and covers the site, firewall, and zone', () => {

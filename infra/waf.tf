@@ -1,27 +1,12 @@
 # Edge rate limiting for the distribution. CloudFront-scoped web ACLs must live
 # in us-east-1, which is this stack's only region.
 #
-# Limits are per client IP over WAF's 5-minute window and are set well above
-# what a real visitor generates, so shared NAT addresses are not penalized:
-#   - a gallery visit is tens of image requests, so 3000 site-wide is generous;
-#   - one purchase is a checkout POST, a few fulfill polls, and a download, so
-#     300 on /api/* allows dozens of purchases from one address;
-#   - 20 Checkout Sessions per address per 5 minutes is far more than a buyer
-#     needs, and caps how fast one host can mint Sessions for card testing.
-# API Gateway method throttles and Lambda reserved concurrency still cap the
-# aggregate across all addresses; these rules stop one address taking it all.
-#
-# The Free CloudFront plan allows five rules and rejects custom block responses,
-# header matches, and regular expressions, so a blocked request gets CloudFront's
-# plain 403. See docs/infrastructure.md#cloudfront-plan.
-
-locals {
-  waf_rate_limits = {
-    checkout = 20
-    api      = 300
-    site     = 3000
-  }
-}
+# The Free CloudFront plan allows five rules and rejects path, method, header, and
+# regular expression matches, so checkout and /api/* cannot have their own per-IP
+# limits. API Gateway method throttles and Lambda reserved concurrency cap those
+# routes across all addresses instead. It also rejects custom block responses, so
+# a blocked request gets CloudFront's plain 403.
+# See docs/infrastructure.md#cloudfront-plan.
 
 resource "aws_wafv2_web_acl" "site" {
   name        = "${var.name}-edge"
@@ -56,106 +41,8 @@ resource "aws_wafv2_web_acl" "site" {
     }
   }
 
-  rule {
-    name     = "rate-checkout"
-    priority = 10
-
-    action {
-      block {}
-    }
-
-    statement {
-      rate_based_statement {
-        limit                 = local.waf_rate_limits.checkout
-        evaluation_window_sec = 300
-        aggregate_key_type    = "IP"
-
-        scope_down_statement {
-          and_statement {
-            statement {
-              byte_match_statement {
-                search_string         = "/api/checkout"
-                positional_constraint = "STARTS_WITH"
-                field_to_match {
-                  uri_path {}
-                }
-                text_transformation {
-                  priority = 0
-                  type     = "URL_DECODE"
-                }
-                text_transformation {
-                  priority = 1
-                  type     = "LOWERCASE"
-                }
-              }
-            }
-            statement {
-              byte_match_statement {
-                search_string         = "POST"
-                positional_constraint = "EXACTLY"
-                field_to_match {
-                  method {}
-                }
-                text_transformation {
-                  priority = 0
-                  type     = "NONE"
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "${var.name}-rate-checkout"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  rule {
-    name     = "rate-api"
-    priority = 20
-
-    action {
-      block {}
-    }
-
-    statement {
-      rate_based_statement {
-        limit                 = local.waf_rate_limits.api
-        evaluation_window_sec = 300
-        aggregate_key_type    = "IP"
-
-        scope_down_statement {
-          byte_match_statement {
-            search_string         = "/api/"
-            positional_constraint = "STARTS_WITH"
-            field_to_match {
-              uri_path {}
-            }
-            text_transformation {
-              priority = 0
-              type     = "URL_DECODE"
-            }
-            text_transformation {
-              priority = 1
-              type     = "LOWERCASE"
-            }
-          }
-        }
-      }
-    }
-
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "${var.name}-rate-api"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  # Bounds CloudFront egress one address can generate by scraping media.
+  # Bounds what one address can take from the media egress and the shared API
+  # throttles. A gallery visit is tens of requests, so shared NAT addresses fit.
   rule {
     name     = "rate-site"
     priority = 30
@@ -166,7 +53,7 @@ resource "aws_wafv2_web_acl" "site" {
 
     statement {
       rate_based_statement {
-        limit                 = local.waf_rate_limits.site
+        limit                 = 1000
         evaluation_window_sec = 300
         aggregate_key_type    = "IP"
       }

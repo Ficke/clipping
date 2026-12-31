@@ -94,8 +94,9 @@ The plan shapes the configuration:
   header, allow same-origin framing, and send a shorter
   Strict-Transport-Security value. The 404 page carries its policy in a
   `<meta>` element instead.
-- **Firewall.** At most five rules, with no custom block responses, header
-  matches, or regular expressions. A blocked request gets a plain 403.
+- **Firewall.** At most five rules, with no custom block responses and no
+  path, method, header, or regular expression matches. A per-IP limit can only
+  cover the whole site, and a blocked request gets a plain 403.
 - **Logs.** CloudFront access logs are not included. Firewall metrics and
   sampled requests remain in the WAF console.
 - **Price class.** Only `PriceClass_All`. AWS's plan documentation omits this;
