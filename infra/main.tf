@@ -298,7 +298,7 @@ resource "aws_cloudfront_distribution" "site" {
   http_version        = "http2and3"
   comment             = var.name
   default_root_object = "index.html"
-  price_class         = "PriceClass_100"
+  price_class         = "PriceClass_All" # The Free plan rejects any other class.
   aliases             = keys(local.served_hosts)
   web_acl_id          = aws_wafv2_web_acl.site.arn
   tags                = local.tags

@@ -256,6 +256,10 @@ describe('Free CloudFront plan limits', () => {
     expect(allInfra.match(/plan_tier\s+=/g)?.length).toBe(1);
   });
 
+  test('the distribution uses every edge location', () => {
+    expect(main).toMatch(/price_class\s+= "PriceClass_All"/);
+  });
+
   test('at most 5 WAF rules and 5 cache behaviors', () => {
     expect(blocks(waf, '  rule {').length).toBeLessThanOrEqual(5);
     expect(blocks(main, 'cache_behavior {').length).toBeLessThanOrEqual(5);
