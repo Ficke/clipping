@@ -11,8 +11,9 @@
 # API Gateway method throttles and Lambda reserved concurrency still cap the
 # aggregate across all addresses; these rules stop one address taking it all.
 #
-# Cost: about $5/month for the ACL, $1/month per rule, $0.60 per million
-# requests (https://aws.amazon.com/waf/pricing/).
+# The Free CloudFront plan allows five rules and rejects custom block responses,
+# header matches, and regular expressions, so a blocked request gets CloudFront's
+# plain 403. See docs/infrastructure.md#cloudfront-plan.
 
 locals {
   waf_rate_limits = {
@@ -30,12 +31,6 @@ resource "aws_wafv2_web_acl" "site" {
 
   default_action {
     allow {}
-  }
-
-  custom_response_body {
-    key          = "rate-limited"
-    content_type = "APPLICATION_JSON"
-    content      = jsonencode({ error = "Too many requests. Please wait a few minutes and try again." })
   }
 
   # Known-bad sources (botnets, scanners) from Amazon threat intelligence.
@@ -66,16 +61,7 @@ resource "aws_wafv2_web_acl" "site" {
     priority = 10
 
     action {
-      block {
-        custom_response {
-          response_code            = 429
-          custom_response_body_key = "rate-limited"
-          response_header {
-            name  = "retry-after"
-            value = "300"
-          }
-        }
-      }
+      block {}
     }
 
     statement {
@@ -133,16 +119,7 @@ resource "aws_wafv2_web_acl" "site" {
     priority = 20
 
     action {
-      block {
-        custom_response {
-          response_code            = 429
-          custom_response_body_key = "rate-limited"
-          response_header {
-            name  = "retry-after"
-            value = "300"
-          }
-        }
-      }
+      block {}
     }
 
     statement {
@@ -184,16 +161,7 @@ resource "aws_wafv2_web_acl" "site" {
     priority = 30
 
     action {
-      block {
-        custom_response {
-          response_code            = 429
-          custom_response_body_key = "rate-limited"
-          response_header {
-            name  = "retry-after"
-            value = "300"
-          }
-        }
-      }
+      block {}
     }
 
     statement {
