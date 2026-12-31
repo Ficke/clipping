@@ -75,9 +75,11 @@ CloudFront answers any method or path the API does not route with a 404 or
 405 before the request reaches API Gateway. A WAF on the distribution limits
 each client IP per 5 minutes to 20 checkout attempts, 300 API requests, and
 3000 requests overall, and blocks Amazon's IP reputation list. API Gateway
-throttles each method, with a stage-wide default for the rest, and each
-Lambda has reserved concurrency. Together these cap what any one client, and
-all clients together, can cost.
+throttles each method, with a stage-wide default for the rest. The Buyer and
+Webhook Lambdas have reserved concurrency. The Authorizer has none, because a
+throttled authorizer turns valid requests into 500s. Together these limits
+bound what any one client, and all clients together, can cost in API and Lambda
+usage. They do not cap CloudFront data transfer.
 
 ## Access to production data
 

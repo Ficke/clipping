@@ -69,7 +69,7 @@ variable "commerce_origin_verify_active" {
 }
 
 variable "commerce_reserved_concurrency_enabled" {
-  description = "Reserve Buyer/Webhook/Authorizer concurrency after the regional Lambda quota increase is granted"
+  description = "Reserve Buyer/Webhook concurrency after the regional Lambda quota increase is granted"
   type        = bool
   default     = true
 }
