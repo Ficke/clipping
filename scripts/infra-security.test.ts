@@ -247,6 +247,15 @@ describe('Free CloudFront plan limits', () => {
     expect(waf).not.toMatch(/custom_response|single_header|regex_/);
   });
 
+  test('the subscription is the Free tier and covers the site, firewall, and zone', () => {
+    const subscription = block(read('pricing-plan.tf'), 'resource "aws_pricingplanmanager_subscription"');
+    expect(subscription).toMatch(/plan_tier\s+= "FREE"/);
+    expect(subscription).toContain('aws_cloudfront_distribution.site.arn');
+    expect(subscription).toContain('aws_wafv2_web_acl.site.arn');
+    expect(subscription).toContain('aws_route53_zone.site[var.domain_name].arn');
+    expect(allInfra.match(/plan_tier\s+=/g)?.length).toBe(1);
+  });
+
   test('at most 5 WAF rules and 5 cache behaviors', () => {
     expect(blocks(waf, '  rule {').length).toBeLessThanOrEqual(5);
     expect(blocks(main, 'cache_behavior {').length).toBeLessThanOrEqual(5);

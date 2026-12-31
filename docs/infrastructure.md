@@ -70,10 +70,21 @@ shows changes you did not make:
 
 ## CloudFront plan
 
-The distribution is configured to fit CloudFront's
+The distribution, its web ACL, and the `adamficke.com` hosted zone are on
+CloudFront's
 [Free flat-rate plan](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html):
-$0 a month, including the firewall, with no overage charges. The plan shapes
-the configuration:
+$0 a month, including the firewall, with no overage charges. The allowance is
+1 million requests and 100 GB a month; sustained use above it can slow delivery
+but never adds a charge. Terraform manages the subscription in
+`infra/pricing-plan.tf`. Never change its tier from `FREE`: every other tier
+costs money.
+
+To leave the plan, remove that resource and apply. Free plans cancel
+immediately, and the site returns to pay-as-you-go: about $9 a month for the
+firewall and $0.50 for the hosted zone. While the plan is active, AWS refuses to
+remove the web ACL or delete the distribution or zone.
+
+The plan shapes the configuration:
 
 - **Response headers.** Custom response headers policies are not included. The
   `security_headers` function sets the full set, and the AWS-managed
