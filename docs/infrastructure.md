@@ -80,7 +80,7 @@ but never adds a charge. Terraform manages the subscription in
 costs money.
 
 To leave the plan, remove that resource and apply. Free plans cancel
-immediately, and the site returns to pay-as-you-go: about $9 a month for the
+immediately, and the site returns to pay-as-you-go: about $7 a month for the
 firewall and $0.50 for the hosted zone. While the plan is active, AWS refuses to
 remove the web ACL or delete the distribution or zone.
 
