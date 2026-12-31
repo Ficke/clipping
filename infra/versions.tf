@@ -4,8 +4,9 @@ terraform {
 
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = ">= 5.80"
+      source = "hashicorp/aws"
+      # 6.69 added aws_pricingplanmanager_subscription.
+      version = ">= 6.69"
     }
 
     # Zips the bundled commerce Lambda.

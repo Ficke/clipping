@@ -1,5 +1,4 @@
-# Guardrail: email if the whole account trends past $25/month. Raised from
-# $10 when the edge WAF (about $9/month, waf.tf) was added.
+# Guardrail: email if the whole account trends past $25/month.
 
 variable "alert_email" {
   description = "Where budget overspend and commerce alarms are sent"
