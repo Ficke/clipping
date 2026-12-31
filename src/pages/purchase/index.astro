@@ -9,6 +9,9 @@ import Layout from '../../layouts/Layout.astro';
  * This is the immediate fulfillment path. Stripe sends the payment receipt; a
  * buyer who loses this page can reply to that receipt for a manually reissued
  * download link.
+ *
+ * Analytics is off here. The URL holds the Checkout Session ID and the page holds
+ * the download link; either one is enough to get the file.
  */
 ---
 
@@ -16,6 +19,7 @@ import Layout from '../../layouts/Layout.astro';
   title="Your download — Adam Ficke"
   description="Your full-resolution download."
   noindex
+  analytics={false}
 >
   <!-- The outcome arrives after load, so announce it rather than letting a
        screen reader sit on "Preparing your download…". -->

@@ -37,7 +37,7 @@ function safePageLocation(): string {
 }
 
 function contentGroup(pathname: string): string {
-  if (pathname === '/store/' || pathname === '/purchase/') return 'Store';
+  if (pathname === '/store/') return 'Store';
   if (pathname.startsWith('/photography/') || pathname === '/') return 'Photography';
   if (pathname === '/about/') return 'About';
   if (pathname === '/license/') return 'License';
@@ -96,9 +96,9 @@ if (shouldReport()) {
 
   window.gtag('js', new Date());
   window.gtag('config', measurementId, {
-    // Send the page view explicitly so its URL can never contain the Stripe
-    // Checkout session id from /purchase/?session_id=... (or any future query
-    // value that was not intended as analytics data).
+    // Set the location here, not only on page_view: gtag's automatic events
+    // (scroll, engagement) otherwise report the full URL with its query string.
+    page_location: safePageLocation(),
     send_page_view: false,
     allow_google_signals: false,
     allow_ad_personalization_signals: false,

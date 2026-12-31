@@ -182,10 +182,13 @@ describe('edge and API abuse limits', () => {
     expect(binary).not.toContain('application/problem+json');
   });
 
-  test('every Lambda has reserved concurrency', () => {
-    for (const fn of blocks(commerce, 'resource "aws_lambda_function"')) {
-      expect(fn).toContain('reserved_concurrent_executions');
+  test('the Buyer and Webhook have reserved concurrency; the Authorizer is not capped', () => {
+    for (const name of ['commerce_buyer', 'commerce_webhook']) {
+      expect(block(commerce, `resource "aws_lambda_function" "${name}"`)).toContain('reserved_concurrent_executions');
     }
+    // API Gateway returns 500 to valid requests when the authorizer is throttled.
+    expect(block(commerce, 'resource "aws_lambda_function" "commerce_authorizer"'))
+      .not.toContain('reserved_concurrent_executions');
   });
 });
 

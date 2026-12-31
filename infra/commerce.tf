@@ -224,7 +224,8 @@ resource "aws_lambda_function" "commerce_buyer" {
   architectures = ["arm64"]
   memory_size   = 512
   timeout       = 15
-  # Keep Buyer traffic from consuming the Webhook or Authorizer reservations.
+  # Keep Buyer traffic from consuming the Webhook reservation or the shared pool
+  # the Authorizer runs in.
   # The account needs at least 110 concurrent executions before any function
   # can reserve capacity; the variable allows bootstrap before that increase.
   reserved_concurrent_executions = var.commerce_reserved_concurrency_enabled ? 5 : null
@@ -368,9 +369,11 @@ resource "aws_lambda_function" "commerce_authorizer" {
   architectures = ["arm64"]
   memory_size   = 128
   timeout       = 3
-  # Two slots prevent a simultaneous cold-cache request pair from turning the
-  # authorizer into a single-invocation availability bottleneck.
-  reserved_concurrent_executions = var.commerce_reserved_concurrency_enabled ? 2 : null
+  # Deliberately no reservation, which would also be a cap. API Gateway answers
+  # 500 when the authorizer is throttled, so a small cap fails real buyers and
+  # Stripe events whenever a few requests arrive with the result cache cold.
+  # Exposure stays small without one: the identity regex rejects callers that
+  # lack the origin header, and an allowed result is cached for an hour.
 
   filename         = data.archive_file.commerce_authorizer.output_path
   source_code_hash = data.archive_file.commerce_authorizer.output_base64sha256
@@ -708,9 +711,9 @@ resource "aws_sns_topic_subscription" "commerce_alarms" {
 }
 
 locals {
-  # Keep alarms on failures that require distinct operator action. Buyer and
-  # Authorizer throttles are intentional reserved-concurrency backpressure; an
-  # availability impact is already covered by the API stage 5xx alarms.
+  # Keep alarms on failures that require distinct operator action. Buyer
+  # throttles are intentional reserved-concurrency backpressure; an availability
+  # impact is already covered by the API stage 5xx alarms.
   # DynamoDB failures that exhaust SDK retries likewise surface as API 5xx, so
   # per-operation database alarms would duplicate the same incident six times.
   # An alarm earns its place by changing what the operator does. Buyer and

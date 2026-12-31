@@ -72,10 +72,10 @@ view and that ordinary local visits send no analytics. These checks use Chrome
 and expect the preview server to be running.
 
 Google Analytics records one privacy-sanitized page view for every production
-page, grouped as Photography, Store, About, License, or Other. The Store group
-includes both `/store/` and the post-Checkout `/purchase/` page. Query strings
-are excluded so checkout session IDs and other arbitrary URL values cannot be
-sent to Google. GA's random first-party browser ID supports new-versus-returning
+page except `/purchase/`, grouped as Photography, Store, About, License, or
+Other. The post-Checkout `/purchase/` page loads no analytics, because its URL
+holds the Checkout Session ID and the page holds the download link. On other
+pages, query strings are excluded from every event. GA's random first-party browser ID supports new-versus-returning
 and same-browser journey reports; the site does not set a User-ID or send names,
 emails, order IDs, or checkout identifiers. Google Signals and
 ad-personalization signals are disabled in the tag.
