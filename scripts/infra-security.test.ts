@@ -39,23 +39,59 @@ function blocks(source: string, marker: string): string[] {
   return found;
 }
 
-interface EdgeRequest { method: string; uri: string }
+interface EdgeRequest { method: string; uri: string; headers?: Record<string, { value: string }> }
 interface EdgeResponse {
   statusCode: number;
   headers: Record<string, { value: string }>;
   body: { encoding: string; data: string };
 }
 
-/** Load the CloudFront Function source exactly as Terraform will publish it. */
-function apiGuard(): (event: { request: EdgeRequest }) => EdgeRequest | EdgeResponse {
-  const resource = block(main, 'resource "aws_cloudfront_function" "api_guard"');
-  const code = resource.match(/<<-EOT\n([\s\S]*?)\n\s*EOT/)?.[1];
-  if (!code) throw new Error('api_guard has no heredoc code');
+const listedStrings = (source: string) => [...source.matchAll(/^\s*"([^"]+)",/gm)].map((match) => match[1]!);
+const csp = listedStrings(main.match(/content_security_policy = join\("; ", \[([\s\S]*?)\n\s*\]\)/)![1]!).join('; ');
+const removedHeaders = listedStrings(main.match(/removed_response_headers = \[([\s\S]*?)\n\s*\]/)![1]!);
+
+/** Resolve the Terraform expressions the function sources use. An unknown one fails. */
+function renderHeredoc(source: string): string {
+  const code = source.match(/<<-EOT\n([\s\S]*?)\n\s*EOT/)?.[1];
+  if (!code) throw new Error('missing heredoc code');
+  const values: Record<string, () => string> = {
+    'jsonencode(local.content_security_policy)': () => JSON.stringify(csp),
+    'jsonencode(local.permissions_policy)': () =>
+      JSON.stringify(main.match(/permissions_policy = "([^"]+)"/)![1]),
+    'jsonencode(local.removed_response_headers)': () => JSON.stringify(removedHeaders),
+    'indent(4, local.security_headers_js)': () =>
+      renderHeredoc(main.slice(main.indexOf('security_headers_js = <<-EOT'))),
+    'var.domain_name': () => 'adamficke.com',
+  };
+  return code.replace(/\$\{([^}]+)\}/g, (_, expression: string) => {
+    const value = values[expression];
+    if (!value) throw new Error(`unresolved Terraform expression: ${expression}`);
+    return value();
+  });
+}
+
+/** Load a CloudFront Function's source as Terraform will publish it. */
+function edgeFunction<Event, Result>(name: string): (event: Event) => Result {
+  const code = renderHeredoc(block(main, `resource "aws_cloudfront_function" "${name}"`));
   return new Function(`${code}\nreturn handler;`)();
 }
 
+const SITE_HEADERS = {
+  'strict-transport-security': { value: 'max-age=31536000; includeSubDomains; preload' },
+  'x-content-type-options': { value: 'nosniff' },
+  'x-frame-options': { value: 'DENY' },
+  'referrer-policy': { value: 'strict-origin-when-cross-origin' },
+  'content-security-policy': { value: csp },
+  'permissions-policy': {
+    value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
+  },
+  'cross-origin-opener-policy': { value: 'same-origin' },
+};
+const PURCHASE_HEADERS = { ...SITE_HEADERS, 'referrer-policy': { value: 'no-referrer' } };
+const MEDIA_HEADERS = { ...SITE_HEADERS, 'cross-origin-resource-policy': { value: 'same-site' } };
+
 describe('edge API guard', () => {
-  const handler = apiGuard();
+  const handler = edgeFunction<{ request: EdgeRequest }, EdgeRequest | EdgeResponse>('api_guard');
   const routes: Record<string, string> = {
     '/api/checkout': 'POST',
     '/api/fulfill': 'GET',
@@ -79,6 +115,7 @@ describe('edge API guard', () => {
         expect(response.statusCode).toBe(405);
         expect(response.headers.allow?.value).toBe(allowed);
         expect(response.headers['cache-control']?.value).toBe('no-store, private');
+        expect(response.headers).toMatchObject(SITE_HEADERS);
         expect(JSON.parse(response.body.data)).toEqual({ error: 'Method not allowed.' });
       }
     }
@@ -88,6 +125,7 @@ describe('edge API guard', () => {
     for (const uri of ['/api/', '/api', '/api/nope', '/api/checkout/extra', '/api/constructor', '/api/__proto__']) {
       const response = handler({ request: { method: 'GET', uri } }) as EdgeResponse;
       expect(response.statusCode).toBe(404);
+      expect(response.headers).toMatchObject(SITE_HEADERS);
       expect(JSON.parse(response.body.data)).toEqual({ error: 'Not found.' });
     }
   });
@@ -99,56 +137,65 @@ describe('edge API guard', () => {
 });
 
 describe('response headers', () => {
-  test('every cache behavior has a response headers policy', () => {
+  type ViewerResponse = { headers: Record<string, { value: string }> };
+  const respond = edgeFunction<{ request: { uri: string }; response: ViewerResponse }, ViewerResponse>('security_headers');
+  const rewrite = edgeFunction<{ request: EdgeRequest }, EdgeRequest | EdgeResponse>('rewrite');
+
+  test('every cache behavior has the managed baseline and the headers function', () => {
     const behaviors = [
       ...blocks(main, 'ordered_cache_behavior {'),
       block(main, 'default_cache_behavior {'),
     ];
     expect(behaviors.length).toBe(4);
-    for (const behavior of behaviors) expect(behavior).toContain('response_headers_policy_id');
+    for (const behavior of behaviors) {
+      expect(behavior).toContain('response_headers_policy_id = local.managed_security_headers_policy_id');
+      expect(behavior).toMatch(
+        /event_type\s+= "viewer-response"\s+function_arn = aws_cloudfront_function\.security_headers\.arn/,
+      );
+    }
   });
 
-  test('the API and media behaviors use the intended policies', () => {
-    expect(block(main, 'path_pattern               = "api/*"'))
-      .toContain('aws_cloudfront_response_headers_policy.security["site"].id');
-    expect(block(main, 'path_pattern               = "media/*"'))
-      .toContain('aws_cloudfront_response_headers_policy.security["media"].id');
+  test('sets the full header set for each path', () => {
+    const expected = {
+      '/index.html': SITE_HEADERS,
+      '/store/index.html': SITE_HEADERS,
+      '/api/fulfill': SITE_HEADERS,
+      '/purchase/index.html': PURCHASE_HEADERS,
+      '/media/album/photo.jpg': MEDIA_HEADERS,
+    };
+    for (const [uri, headers] of Object.entries(expected)) {
+      const origin = { 'content-type': { value: 'text/html' }, 'x-frame-options': { value: 'SAMEORIGIN' } };
+      expect(respond({ request: { uri }, response: { headers: origin } }).headers)
+        .toEqual({ 'content-type': { value: 'text/html' }, ...headers });
+    }
   });
 
-  test('HSTS is preloadable, COOP is site-wide, CORP covers media', () => {
-    const policy = block(main, 'resource "aws_cloudfront_response_headers_policy" "security"');
-    expect(policy).toMatch(/preload\s+= true/);
-    expect(policy).toMatch(/include_subdomains\s+= true/);
-    expect(policy).toMatch(/access_control_max_age_sec = 31536000/);
-    expect(policy).toContain('"Cross-Origin-Opener-Policy"');
-    expect(policy).toContain('value    = "same-origin"');
-    expect(block(main, 'media = {')).toContain('corp     = "same-site"');
+  test('removes origin implementation headers', () => {
+    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id', 'x-amz-version-id']) {
+      expect(removedHeaders).toContain(header);
+    }
+    const headers = Object.fromEntries(removedHeaders.map((name) => [name, { value: 'internal' }]));
+    expect(respond({ request: { uri: '/' }, response: { headers } }).headers).toEqual(SITE_HEADERS);
   });
 
-  test('strips API Gateway and S3 implementation headers', () => {
-    const start = main.indexOf('removed_response_headers = [');
-    const listed = [...main.slice(start, main.indexOf(']', start)).matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
-    for (const header of ['x-amzn-trace-id', 'x-amz-apigw-id']) expect(listed).toContain(header);
-    // CloudFront rejects a policy that removes any of these ("Headers that you
-    // can't remove", CloudFront Developer Guide, understanding response headers
-    // policies). terraform validate cannot catch it; only the apply fails.
-    const protectedHeader = new RegExp(
-      '^(' +
-        [
-          'connection', 'content-encoding', 'content-length', 'expect', 'host', 'keep-alive',
-          'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'trailer',
-          'transfer-encoding', 'upgrade', 'via', 'warning', 'x-accel-buffering',
-          'x-accel-charset', 'x-accel-limit-rate', 'x-accel-redirect', 'x-amz-cf-.*',
-          'x-amzn-auth', 'x-amzn-cf-billing', 'x-amzn-cf-id', 'x-amzn-cf-xff',
-          'x-amzn-errortype', 'x-amzn-fle-profile', 'x-amzn-header-count',
-          'x-amzn-header-order', 'x-amzn-lambda-integration-tag', 'x-amzn-requestid',
-          'x-edge-.*', 'x-forwarded-proto', 'x-real-ip',
-        ].join('|') +
-        ')$',
-      'i',
-    );
-    expect(listed.filter((header) => protectedHeader.test(header))).toEqual([]);
-    expect(main).toContain('remove_headers_config');
+  test('responses the rewrite function generates carry the headers for their path', () => {
+    const answer = (uri: string, host = 'adamficke.com') =>
+      rewrite({ request: { method: 'GET', uri, headers: { host: { value: host } } } }) as EdgeResponse;
+    expect(answer('/downloads-catalog.json')).toMatchObject({ statusCode: 404, headers: SITE_HEADERS });
+    expect(answer('/photography/salt-point-state-park')).toMatchObject({
+      statusCode: 301,
+      headers: { ...SITE_HEADERS, location: { value: '/photography/salt-point/' } },
+    });
+    expect(answer('/store/', 'www.adamficke.com')).toMatchObject({
+      statusCode: 301,
+      headers: { ...SITE_HEADERS, location: { value: 'https://adamficke.com/store/' } },
+    });
+    expect(answer('/purchase/', 'www.adamficke.com').headers).toMatchObject(PURCHASE_HEADERS);
+  });
+
+  test('the 404 page carries its own CSP because functions skip origin errors', () => {
+    const page = readFileSync(path.resolve(infra, '..', 'src', 'pages', '404.astro'), 'utf8');
+    expect(page).toContain('metaContentSecurityPolicy');
   });
 
   test('the CSP pins script-src and keeps the GA beacon wildcards', () => {
@@ -189,6 +236,20 @@ describe('edge and API abuse limits', () => {
     // API Gateway returns 500 to valid requests when the authorizer is throttled.
     expect(block(commerce, 'resource "aws_lambda_function" "commerce_authorizer"'))
       .not.toContain('reserved_concurrent_executions');
+  });
+});
+
+describe('Free CloudFront plan limits', () => {
+  // The plan refuses to attach, or later applies fail, if any of these return.
+  test('no custom CloudFront policies, access logs, or paid WAF features', () => {
+    expect(allInfra).not.toMatch(/resource "aws_cloudfront_(response_headers|cache|origin_request)_policy"/);
+    expect(allInfra).not.toContain('resource "aws_cloudwatch_log_delivery');
+    expect(waf).not.toMatch(/custom_response|single_header|regex_/);
+  });
+
+  test('at most 5 WAF rules and 5 cache behaviors', () => {
+    expect(blocks(waf, '  rule {').length).toBeLessThanOrEqual(5);
+    expect(blocks(main, 'cache_behavior {').length).toBeLessThanOrEqual(5);
   });
 });
 

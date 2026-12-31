@@ -95,12 +95,14 @@ import Layout from '../../layouts/Layout.astro';
     try {
       const deadline = Date.now() + 30_000;
       let response: Response;
-      let body: Record<string, any>;
+      let body: Record<string, any> = {};
 
       while (true) {
         response = await fetch(`/api/fulfill?session_id=${encodeURIComponent(sessionId)}`, {
           cache: 'no-store',
         });
+        // The firewall answers a rate-limited address with an HTML 403.
+        if (response.status === 403) break;
         body = await response.json();
         if (response.status !== 202 && body.status !== 'pending') break;
 
@@ -114,7 +116,9 @@ import Layout from '../../layouts/Layout.astro';
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
 
-      if (response.status === 202 || body.status === 'pending') {
+      if (response.status === 403) {
+        fail('The store is not accepting requests from your network right now. Wait a few minutes, then reload this page.');
+      } else if (response.status === 202 || body.status === 'pending') {
         // The loop already rendered the durable pending state at its deadline.
       } else if (!response.ok) {
         fail(body.error ?? 'Your order could not be confirmed.');

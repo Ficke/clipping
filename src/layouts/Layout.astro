@@ -3,6 +3,7 @@ import '@fontsource-variable/figtree/index.css';
 /* The default font package omits the optical-size axis. */
 import '@fontsource-variable/source-serif-4/opsz.css';
 import '../styles/global.css';
+import { META_CONTENT_SECURITY_POLICY } from '../../shared/content-security-policy';
 
 interface Props {
   title: string;
@@ -16,6 +17,8 @@ interface Props {
   noindex?: boolean;
   /** Set false where the URL or page holds a credential, so no third-party script runs. */
   analytics?: boolean;
+  /** Set on pages served for origin errors, which the edge sends without a CSP header. */
+  metaContentSecurityPolicy?: boolean;
 }
 
 const {
@@ -28,6 +31,7 @@ const {
   section,
   noindex = false,
   analytics = true,
+  metaContentSecurityPolicy = false,
 } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const photographyCurrent = section === 'photography'
@@ -39,6 +43,9 @@ const photographyCurrent = section === 'photography'
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    {metaContentSecurityPolicy && (
+      <meta http-equiv="Content-Security-Policy" content={META_CONTENT_SECURITY_POLICY} />
+    )}
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />

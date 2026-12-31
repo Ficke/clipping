@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 import { chromium } from 'playwright-core';
+import { CONTENT_SECURITY_POLICY_DIRECTIVES } from '../shared/content-security-policy';
 
 export const DEFAULT_PREVIEW_URL = 'http://127.0.0.1:4321';
 export const PREVIEW_ARTIFACTS_DIRECTORY = path.resolve(import.meta.dir, '..', 'artifacts', 'preview-check');
@@ -10,17 +11,7 @@ export const PREVIEW_ARTIFACTS_DIRECTORY = path.resolve(import.meta.dir, '..', '
  * Replay the production policy locally; the contract test prevents drift from
  * Terraform.
  */
-export const PRODUCTION_CSP = [
-  "default-src 'none'",
-  "script-src 'self' https://www.googletagmanager.com",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' https://*.google-analytics.com https://*.googletagmanager.com",
-  "font-src 'self'",
-  "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
-  "frame-ancestors 'none'",
-  "base-uri 'none'",
-  "form-action 'self' https://checkout.stripe.com",
-].join('; ');
+export const PRODUCTION_CSP = CONTENT_SECURITY_POLICY_DIRECTIVES.join('; ');
 
 export interface PreviewArguments {
   route: string;

@@ -68,6 +68,28 @@ shows changes you did not make:
 - If someone changed AWS in the console, put the change into code and apply,
   or apply to revert it. Do not leave it.
 
+## CloudFront plan
+
+The distribution is configured to fit CloudFront's
+[Free flat-rate plan](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html):
+$0 a month, including the firewall, with no overage charges. The plan shapes
+the configuration:
+
+- **Response headers.** Custom response headers policies are not included. The
+  `security_headers` function sets the full set, and the AWS-managed
+  SecurityHeadersPolicy is the baseline underneath. CloudFront skips the
+  function when an origin answers 400 or higher, so those responses have no
+  Content Security Policy, Permissions-Policy, or Cross-Origin-Opener-Policy
+  header, allow same-origin framing, and send a shorter
+  Strict-Transport-Security value. The 404 page carries its policy in a
+  `<meta>` element instead.
+- **Firewall.** At most five rules, with no custom block responses, header
+  matches, or regular expressions. A blocked request gets a plain 403.
+- **Logs.** CloudFront access logs are not included. Firewall metrics and
+  sampled requests remain in the WAF console.
+- **Behaviors.** At most five cache behaviors, using AWS-managed cache and
+  origin request policies only.
+
 ## Secrets
 
 The SecureString parameters `/adamficke-com/commerce`,
