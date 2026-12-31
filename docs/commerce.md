@@ -73,9 +73,11 @@ operator reissues the link.
 
 CloudFront answers any method or path the API does not route with a 404 or
 405 before the request reaches API Gateway. A WAF on the distribution limits
-each client IP per 5 minutes to 20 checkout attempts, 300 API requests, and
-3000 requests overall, and blocks Amazon's IP reputation list. A blocked
-request gets CloudFront's plain 403 page. API Gateway
+each client IP to 1000 requests per 5 minutes and blocks Amazon's IP reputation
+list. A blocked request gets CloudFront's plain 403 page. The firewall has no
+separate checkout limit, because
+[the CloudFront plan](infrastructure.md#cloudfront-plan) does not allow one, so
+one client can use up the checkout throttle that all buyers share. API Gateway
 throttles each method, with a stage-wide default for the rest. The Buyer and
 Webhook Lambdas have reserved concurrency. The Authorizer has none, because a
 throttled authorizer turns valid requests into 500s. Together these limits
