@@ -98,6 +98,9 @@ The plan shapes the configuration:
   matches, or regular expressions. A blocked request gets a plain 403.
 - **Logs.** CloudFront access logs are not included. Firewall metrics and
   sampled requests remain in the WAF console.
+- **Price class.** Only `PriceClass_All`. AWS's plan documentation omits this;
+  subscribing with another class fails as "not eligible for this subscription
+  tier".
 - **Behaviors.** At most five cache behaviors, using AWS-managed cache and
   origin request policies only.
 
