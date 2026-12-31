@@ -1,6 +1,6 @@
 # Destination for S3 server access logs (bucket-hardening.tf). Logs expire after
 # a year, which keeps year-over-year comparisons available without growing
-# storage forever. Older CloudFront access logs under distribution/ expire on the
+# storage forever. Older CloudFront access logs under AWSLogs/ expire on the
 # same schedule; the Free CloudFront plan does not include new ones.
 
 data "aws_caller_identity" "current" {}
